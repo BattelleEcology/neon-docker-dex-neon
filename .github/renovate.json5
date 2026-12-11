@@ -1,0 +1,34 @@
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  extends: ['config:recommended'],
+  // Renovate merges the PR itself once every check on it has passed. GitHub's
+  // native auto-merge would merge straight away here, because the org's
+  // default-branch ruleset doesn't require any status checks.
+  platformAutomerge: false,
+  packageRules: [
+    {
+      // Every dex release, majors included, is merged as soon as its PR build
+      // passes. The push to main then publishes the image tagged with the dex
+      // version, tags this repo with it and creates a GitHub Release (see
+      // .github/workflows/docker-publish.yml).
+      description: 'Automerge dex releases',
+      matchDatasources: ['docker'],
+      matchDepNames: ['ghcr.io/dexidp/dex'],
+      automerge: true,
+      commitMessageTopic: 'dex',
+    },
+    {
+      // Action updates get their own PR, never grouped with the dex bump.
+      // They don't change the dex version, so merging them republishes the
+      // current version's image but cuts no release. Keeping them apart also
+      // keeps dex bumps out of commits that change .github/workflows/, which
+      // GITHUB_TOKEN can't tag (HTTP 403). separateMajorMinor is off so major
+      // updates join the group rather than getting a second "(major)" PR.
+      description: 'Group and automerge GitHub Actions updates',
+      matchManagers: ['github-actions'],
+      groupName: 'GitHub Actions',
+      separateMajorMinor: false,
+      automerge: true,
+    },
+  ],
+}
