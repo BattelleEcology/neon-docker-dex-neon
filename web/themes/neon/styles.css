@@ -175,6 +175,26 @@
   width: 250px;
 }
 
+/* "Remember me" checkbox on the password page (dex v2.46+). Same width as the
+ * inputs above it so it lines up with their left edge. */
+.theme-remember-me {
+  align-items: center;
+  cursor: pointer;
+  display: flex;
+  font-size: 14px;
+  gap: 8px;
+  margin: 4px auto;
+  width: 250px;
+}
+
 .theme-link-back {
   margin-top: 4px;
+}
+
+/* Palette the shared stylesheet reads for the home page (dex v2.46+). */
+.theme-body {
+  --dex-fg: #333;
+  --dex-fg-muted: #898c8d;
+  --dex-border: #e8eaed;
+  --dex-accent: #0073cf;
 }
