@@ -7,11 +7,17 @@ name: Docker
 # Release flow: Renovate bumps the dex base image in the Dockerfile and
 # automerges once the PR build passes. The push to main then publishes the
 # image tagged with the dex version (v2.46.1), tags this repo with it and
-# creates a GitHub Release. Nobody tags by hand.
+# creates a GitHub Release.
+#
+# Template-only changes don't change the dex version, so they don't cut a
+# release on their own. To release one, push a tag on main named
+# <dex version>-neon or <dex version>-neon.<n> (v2.46.1-neon, v2.46.1-neon.2).
+# That run publishes the image with the tag's name and creates its Release.
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*-neon', 'v*-neon.*' ]
   pull_request:
     branches: [ main ]
 
@@ -25,10 +31,15 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      # The tag the Release goes on: the dex version for main builds, the
+      # pushed tag for template releases
+      release-tag: ${{ steps.release-tag.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Full history so a pushed tag can be checked against main
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
       # The Dockerfile's FROM ghcr.io/dexidp/dex:<version> line is the single
       # source of the version, so the image and git tags can't drift from what
       # was built. dex tags already carry the v prefix.
@@ -44,6 +55,29 @@ jobs:
             exit 1
           fi
           echo "version=$versions" >> "$GITHUB_OUTPUT"
+      # A template release tag must name the dex version it was built from and
+      # be on main, so only reviewed code gets released
+      - id: release-tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" != tag ]; then
+            echo "tag=$VERSION" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The dex version's dots escaped, so they only match dots
+          re="^${VERSION//./\\.}-neon(\\.[0-9]+)?\$"
+          if ! [[ $REF_NAME =~ $re ]]; then
+            echo "::error::Tag $REF_NAME doesn't match the Dockerfile's dex version; expected $VERSION-neon or $VERSION-neon.<n>"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $REF_NAME isn't on main"
+            exit 1
+          fi
+          echo "tag=$REF_NAME" >> "$GITHUB_OUTPUT"
 
   build:
     needs: plan
@@ -69,10 +103,12 @@ jobs:
         ghcr.io/battelleecology/${{ github.event.repository.name }}
       # Images from main also carry the dex version (v2.46.1). Later main
       # builds on the same dex version (e.g. template changes) move that tag
-      # to the newer image. Version tags need the v prefix, or the registry
+      # to the newer image. Template release tags (v2.46.1-neon.2) publish
+      # under their own name. Version tags need the v prefix, or the registry
       # cleanup rules delete the image.
       meta-tags: |
         type=raw,value=${{ needs.plan.outputs.version }},enable={{is_default_branch}}
+        type=ref,event=tag
         type=ref,event=branch
         type=ref,event=pr
         type=sha
@@ -121,25 +157,29 @@ jobs:
             echo "$TAG already exists; leaving it on its original commit"
           fi
 
-  # Each new tag gets a GitHub Release once its image is pushed. The notes
-  # list the image, then the PRs merged since the previous release
-  # (generate_release_notes): the dex bump that cut it, plus any Actions or
-  # template changes merged in between.
+  # Each new tag gets a GitHub Release once its image is pushed: dex version
+  # tags from the tag job, and template release tags pushed by hand (the tag
+  # job is skipped for those, hence !cancelled()). The notes list the image,
+  # then the PRs merged since the previous release (generate_release_notes):
+  # the dex bump or template changes that cut it, plus any Actions changes
+  # merged in between.
   release:
-    needs: [ plan, tag ]
-    if: needs.tag.outputs.release == 'true'
+    needs: [ plan, build, tag ]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (github.ref_type == 'tag' || needs.tag.outputs.release == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: write # softprops/action-gh-release
     steps:
       - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
-          tag_name: ${{ needs.plan.outputs.version }}
+          tag_name: ${{ needs.plan.outputs.release-tag }}
           body: |
             ## Image
 
-            - `${{ vars.SHARED_WIF_LOCATON }}-docker.pkg.dev/${{ vars.SHARED_WIF_PROJECT }}/${{ vars.SHARED_WIF_REPO }}/${{ github.event.repository.name }}:${{ needs.plan.outputs.version }}`
-            - `ghcr.io/battelleecology/${{ github.event.repository.name }}:${{ needs.plan.outputs.version }}`
+            - `${{ vars.SHARED_WIF_LOCATON }}-docker.pkg.dev/${{ vars.SHARED_WIF_PROJECT }}/${{ vars.SHARED_WIF_REPO }}/${{ github.event.repository.name }}:${{ needs.plan.outputs.release-tag }}`
+            - `ghcr.io/battelleecology/${{ github.event.repository.name }}:${{ needs.plan.outputs.release-tag }}`
 
             Multi-arch (linux/amd64, linux/arm64).
           generate_release_notes: true
